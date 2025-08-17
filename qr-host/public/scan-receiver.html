@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Procesare scan</title>
+  <style>
+    :root { color-scheme: dark; }
+    body{ background:#0b1220; color:#e8eefc; margin:0;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+    .wrap{max-width:720px;margin:24px auto;padding:16px}
+    .card{background:#121a2b;border-radius:12px;padding:16px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+    h2{margin:0 0 12px}
+    pre{background:#0e1527;border-radius:8px;padding:10px;overflow:auto;white-space:pre-wrap}
+    .ok{color:#86efac}.bad{color:#fca5a5}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+    label{opacity:.9}
+    select,button{background:#1f2937;border:1px solid #374151;border-radius:8px;color:#fff;padding:8px 10px}
+    button{background:#1d2a44;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h2>Procesare scan…</h2>
+      <div id="status"></div>
+
+      <div class="row">
+        <label for="teamSel">Team:</label>
+        <select id="teamSel"></select>
+        <button id="saveBtn" disabled>Salvează</button>
+      </div>
+
+      <pre id="dbg"></pre>
+    </div>
+  </div>
+
+  <!-- Firebase (compat) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.4/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore-compat.js"></script>
+  <script src="/__/firebase/init.js?useEmulator=false"></script>
+
+  <script src="https://cdn.jsdelivr.net/npm/crypto-js@4.2.0/crypto-js.min.js"></script>
+  <script>
+    const setStatus = (txt, cls='') => { const el=document.getElementById('status'); el.textContent=txt; el.className=cls; };
+    const show = (o) => document.getElementById('dbg').textContent = typeof o==='string'?o:JSON.stringify(o,null,2);
+
+    if (!firebase.apps.length) { setStatus('Firebase nu s-a inițializat (init.js).', 'bad'); }
+    const db = firebase.firestore();
+
+    const u = new URL(location.href);
+    const roundId = u.searchParams.get('roundId') || '';
+    const cpId    = u.searchParams.get('cpId')    || '';
+    const m       = Number(u.searchParams.get('m')||'0');
+    const sig     = (u.searchParams.get('sig')||'').trim();
+    const tempQ   = u.searchParams.get('temp');
+    const humQ    = u.searchParams.get('humidity');
+    const teamQ   = u.searchParams.get('teamId'); // opțional, preselectează echipa
+
+    const teamSel = document.getElementById('teamSel');
+    const saveBtn = document.getElementById('saveBtn');
+
+    const hmac = (cpId, roundId, minute, secret) =>
+      CryptoJS.HmacSHA256(`${cpId}.${roundId}.${minute}`, secret)
+        .toString(CryptoJS.enc.Hex).slice(0,32);
+
+    async function loadTeams() {
+      teamSel.innerHTML = '';
+      const snap = await db.collection('teams').get();
+      const teams = snap.docs.map(d => ({ id:d.id, name:d.data().name || d.id }))
+                             .sort((a,b) => a.name.localeCompare(b.name));
+      for (const t of teams) {
+        const opt = document.createElement('option');
+        opt.value = t.id;
+        opt.textContent = t.name;
+        teamSel.appendChild(opt);
+      }
+      const remembered = localStorage.getItem('teamId');
+      const want = teamQ || remembered;
+      if (want && teams.some(t => t.id === want)) teamSel.value = want;
+    }
+
+    async function validatePayload() {
+      if (!roundId || !cpId || !Number.isFinite(m) || !sig) {
+        setStatus('URL incomplet (roundId, cpId, m, sig).', 'bad'); show({ roundId, cpId, m, sig }); return null;
+      }
+      const cpDoc = await db.collection('checkpoints').doc(cpId).get();
+      if (!cpDoc.exists) { setStatus('Checkpoint inexistent.', 'bad'); return null; }
+      const cp = cpDoc.data();
+
+      const nowMin = Math.floor(Date.now()/60000);
+      const expected = hmac(cpId, roundId, m, cp.secret);
+      if (expected !== sig) { setStatus('Semnătură invalidă.', 'bad'); show({ expected, got:sig }); return null; }
+      if (Math.abs(nowMin - m) > 2) { setStatus('QR expirat (minut nepotrivit).', 'bad'); show({ nowMin, m }); return null; }
+
+      setStatus('✔ Semnătură validă. Alege echipa și salvează.', 'ok');
+      show({ roundId, cpId, m, sig });
+      return { roundId, cpId, m };
+    }
+
+    async function saveScan(payload){
+      const teamId = teamSel.value;
+      if (!teamId) { alert('Alege o echipă.'); return; }
+      localStorage.setItem('teamId', teamId);
+
+      const data = {
+        teamId,
+        roundId: payload.roundId,
+        cpId: payload.cpId,
+        qrMinute: payload.m,
+        temp: tempQ ? Number(tempQ) : null,
+        humidity: humQ ? Number(humQ) : null,
+        timestamp: firebase.firestore.Timestamp.now(),
+        payload
+      };
+      await db.collection('scans').add(data);
+      setStatus('✅ Salvat.', 'ok');
+    }
+
+    (async () => {
+      await loadTeams();
+      const valid = await validatePayload();
+      saveBtn.disabled = !valid;
+      saveBtn.onclick = () => valid && saveScan(valid);
+    })();
+  </script>
+</body>
+</html>

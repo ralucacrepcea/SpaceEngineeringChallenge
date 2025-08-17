@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>QR Wall</title>
+  <style>
+    :root { color-scheme: dark; }
+    body{ background:#0b1220; color:#e5e7eb; margin:0;
+      font-family:system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; }
+    .wrap{ max-width:1200px; margin:20px auto; padding:16px; }
+    h1{ font-size:28px; color:#a5b4fc; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
+    .bar{ display:flex; gap:12px; align-items:center; margin:12px 0 20px; flex-wrap:wrap; }
+    select{ background:#1f2937; color:#fff; border:1px solid #374151; padding:8px 10px; border-radius:8px; }
+    .muted{ color:#94a3b8; font-size:12px; }
+    .grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:16px; }
+    .card{ background:#0f172a; border:1px solid #334155; border-radius:12px; padding:12px;
+           transition:transform .15s ease, box-shadow .15s ease; cursor:pointer; }
+    .card:hover{ transform:translateY(-2px); box-shadow:0 8px 20px rgba(0,0,0,.35); }
+    .title{ font-weight:700; margin-bottom:8px; color:#93c5fd; text-align:center; }
+    .qr{ width:100%; aspect-ratio:1/1; display:flex; align-items:center; justify-content:center;
+         background:#111827; border-radius:8px; font-weight:700; opacity:.9; }
+    .foot{ text-align:center; margin-top:6px; font-size:12px; color:#94a3b8; }
+    .warn{ color:#fbbf24; }
+  </style>
+
+  <!-- Firebase compat (defer) -->
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.4/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore-compat.js"></script>
+  <script defer src="/__/firebase/init.js?useEmulator=false"></script>
+
+  <!-- HMAC -->
+  <script defer src="https://cdn.jsdelivr.net/npm/crypto-js@4.2.0/crypto-js.min.js"></script>
+
+  <!-- Overlay de erori -->
+  <script>
+    window.addEventListener('error', (e) => {
+      const pre = document.createElement('pre');
+      pre.style.cssText = 'white-space:pre-wrap;color:#f87171;background:#111827;padding:12px;border-radius:8px;max-width:980px;margin:12px auto';
+      pre.textContent = 'JS error: ' + (e?.error?.stack || e.message);
+      document.body.prepend(pre);
+    });
+  </script>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🧱 QR Wall</h1>
+    <div class="bar">
+      <label for="roundSel">Runda:</label>
+      <select id="roundSel"></select>
+      <span id="info" class="muted"></span>
+    </div>
+    <div id="grid" class="grid"></div>
+  </div>
+
+  <script>
+    async function ensureFirebaseReady() {
+      await 0;
+      const start = Date.now();
+      while (!(window.firebase && firebase.apps)) {
+        if (Date.now() - start > 8000) throw new Error('Firebase SDK nu s-a încărcat');
+        await new Promise(r => setTimeout(r, 50));
+      }
+      if (!firebase.apps.length) {
+        const cfg = {
+          /* COMPLETEAZĂ din score-app/src/firebase.js dacă e necesar */
+          apiKey: "PASTE_API_KEY",
+          authDomain: "spaceengineeringchallenge.firebaseapp.com",
+          projectId: "spaceengineeringchallenge",
+          storageBucket: "spaceengineeringchallenge.appspot.com",
+          messagingSenderId: "PASTE_SENDER_ID",
+          appId: "PASTE_APP_ID",
+        };
+        firebase.initializeApp(cfg);
+      }
+    }
+
+    function sigFor(cpId, roundId, minute, secret){
+      return CryptoJS.HmacSHA256(`${cpId}.${roundId}.${minute}`, secret)
+             .toString(CryptoJS.enc.Hex).slice(0,32);
+    }
+    const minuteNow = () => Math.floor(Date.now()/60000);
+    const HOST = location.origin;
+
+    function makeScanUrl({ roundId, cpId, m, sig }) {
+      const q = new URLSearchParams({ roundId, cpId, m: String(m), sig });
+      return `${HOST}/scan-receiver.html?${q.toString()}`;
+    }
+
+    async function runApp(){
+      await ensureFirebaseReady();
+
+      const db = firebase.firestore();
+      const roundSel = document.getElementById('roundSel');
+      const grid     = document.getElementById('grid');
+      const infoEl   = document.getElementById('info');
+
+      async function getCheckpoint(roundId, order) {
+        const snap = await db.collection('checkpoints')
+          .where('roundId','==', roundId)
+          .where('order','==', order)
+          .where('isActive','==', true)
+          .limit(1).get();
+        if (snap.empty) return null;
+        const d = snap.docs[0];
+        return { id: d.id, ...d.data() };
+      }
+
+      async function paintFor(roundId, totalForRound) {
+        grid.innerHTML = '';
+        const m = minuteNow();
+
+        for (let order = 1; order <= totalForRound; order++) {
+          const card  = document.createElement('div'); card.className = 'card';
+          const title = document.createElement('div'); title.className = 'title';
+          title.textContent = `Checkpoint #${order}`;
+          const box   = document.createElement('div'); box.className = 'qr';
+          const foot  = document.createElement('div'); foot.className = 'foot';
+
+          // click -> deschide pagina individuală (care chiar afișează QR real)
+          card.title = `Deschide QR runda "${roundId}", P${order}`;
+          card.addEventListener('click', () => {
+            const u = `${HOST}/display.html?roundId=${encodeURIComponent(roundId)}&order=${order}`;
+            window.open(u, '_blank', 'noopener');
+          });
+
+          card.appendChild(title); card.appendChild(box); card.appendChild(foot);
+          grid.appendChild(card);
+
+          const cp = await getCheckpoint(roundId, order);
+          if (!cp) {
+            // dacă lipsește doc-ul, afișăm un fallback simplu
+            box.textContent = `QR code ${order}`;
+            foot.className = 'foot warn';
+            foot.textContent = 'Lipsește doc-ul din Firestore';
+            continue;
+          }
+
+          // calculăm URL-ul (folosit de pagina display.html); aici doar afișăm textul
+          const sig = sigFor(cp.id, roundId, m, cp.secret);
+          const url = makeScanUrl({ roundId, cpId: cp.id, m, sig });
+          box.textContent = `QR code ${order}`;   // ✅ doar text, fără imagine și fără erori
+          //foot.textContent = `m=${m}`;
+          // (opțional) reținem URL-ul pe element dacă vrei să-l folosești la hover/debug
+          box.dataset.url = url;
+        }
+      }
+
+      async function renderGrid() {
+        const rs = await db.collection('rounds').get();
+        const rounds = rs.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (!rounds.length) { infoEl.textContent = 'Nu există runde.'; return; }
+
+        roundSel.innerHTML = '';
+        for (const r of rounds) {
+          const opt = document.createElement('option');
+          opt.value = r.id; opt.textContent = r.id;
+          roundSel.appendChild(opt);
+        }
+
+        async function paintCurrent() {
+          const rid = roundSel.value;
+          const r   = rounds.find(x => x.id === rid) || {};
+          const totalForRound = Number(
+            r.totalCheckpoints ?? (r.checkpoints && r.checkpoints.totalCheckpoints) ?? 0
+          ) || 0;
+
+          infoEl.textContent = `Runda "${rid}" — ${totalForRound} checkpoints`;
+          await paintFor(rid, totalForRound);
+        }
+
+        await paintCurrent();
+        roundSel.addEventListener('change', paintCurrent);
+        setInterval(paintCurrent, 60_000);
+      }
+
+      renderGrid().catch(e => infoEl.textContent = 'Eroare: ' + e.message);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => { runApp().catch(console.error); });
+  </script>
+</body>
+</html>

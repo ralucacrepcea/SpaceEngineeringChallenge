@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simulate Scan</title>
+  <style>
+    :root { color-scheme: dark; }
+    body{background:#0b1220;color:#e8eefc;margin:24px;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+    input,textarea{width:100%;padding:8px;margin:6px 0;background:#0e1527;border:1px solid #2a3a60;color:#e8eefc;border-radius:6px}
+    button{padding:8px 12px;border-radius:8px;border:1px solid #2a3a60;background:#1d2a44;color:#e8eefc;cursor:pointer}
+    pre{white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <h2>Simulate Scan</h2>
+
+  <label>Team ID
+    <input id="teamId" value="team-1" />
+  </label>
+
+  <label>Payload (JSON copiat din QR)
+    <textarea id="payload" rows="6" placeholder='{"roundId":"round 1","cpId":"...","m":123,"sig":"..."}'></textarea>
+  </label>
+
+  <label>Temp &deg;C
+    <input id="t" type="number" step="0.1" value="22.4" />
+  </label>
+
+  <label>Humidity %
+    <input id="h" type="number" step="0.1" value="55" />
+  </label>
+
+  <button id="send">Send</button>
+  <pre id="out"></pre>
+
+  <!-- SDK-uri -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.4/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.4/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore-compat.js"></script>
+  <!-- Config automată de pe Hosting -->
+  <script src="/__/firebase/init.js?useEmulator=false"></script>
+
+  <script>
+  if (!firebase.apps.length) {
+    document.getElementById('out').textContent =
+      'Firebase nu s-a inițializat (init.js). Deschide pagina de pe Firebase Hosting sau emulator.';
+  }
+
+  const auth = firebase.auth();
+  const db   = firebase.firestore();
+  const out  = (x)=>document.getElementById('out').textContent = x;
+
+  (function prefill(){
+    const u = new URL(location.href);
+    const tid = u.searchParams.get('teamId');
+    const pld = u.searchParams.get('payload');
+    if(tid) document.getElementById('teamId').value = tid;
+    if(pld) document.getElementById('payload').value = pld;
+  })();
+
+  auth.signInAnonymously().catch(e=>out('Auth error: ' + e.message));
+
+  document.getElementById('send').onclick = async ()=>{
+    try{
+      const teamId = document.getElementById('teamId').value.trim();
+      let raw = document.getElementById('payload').value.trim();
+      if(!teamId){ out('Setează Team ID.'); return; }
+      if(!raw){ out('Lipește payload-ul JSON copiat din QR.'); return; }
+
+      const m = raw.match(/{[\s\S]*}/);
+      if(m) raw = m[0];
+
+      let p;
+      try { p = JSON.parse(raw); }
+      catch(e){ out('Payload invalid: ' + e.message); return; }
+
+      const miss = ['roundId','cpId','m','sig'].filter(k => !(k in p));
+      if(miss.length){ out('Lipsesc câmpuri: ' + miss.join(', ')); return; }
+
+      const id = `${teamId}_${p.roundId}_${p.cpId}`;
+      await db.doc(`scans/${id}`).set({
+        teamId,
+        roundId: p.roundId,
+        cpId: p.cpId,
+        qrMinute: p.m,
+        temp: Number(document.getElementById('t').value),
+        humidity: Number(document.getElementById('h').value),
+        timestamp: firebase.firestore.Timestamp.now(),
+        payload: p
+      }, { merge:false });
+
+      out('OK — scan salvat în Firestore/scans');
+    }catch(e){
+      out('Eroare: ' + e.message);
+    }
+  };
+  </script>
+</body>
+</html>
